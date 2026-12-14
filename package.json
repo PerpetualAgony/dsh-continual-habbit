@@ -1,6 +1,6 @@
 {
   "name": "dsh-continual-habbit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Cross-session continuity for DeepSeek Harness: auto-inject this workspace's most recent session activity at session start.",
   "license": "MIT",

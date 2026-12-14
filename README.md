@@ -2,7 +2,7 @@
 
 **让 DeepSeek Harness 在同一个 workspace 里接住上一次会话，并逐步适应用户的工作习惯。**
 
-> 当前版本：**v0.1 · L1（host-only）**。新会话开始时，自动注入本 workspace 最近一次会话的活动摘要。
+> 当前版本：**v0.1.1 · L1（host-only）**。新会话开始时，自动注入本 workspace 最近一次会话的活动摘要。
 > 不需要 LLM、embedding、外部 provider，也不需要手动触发。
 
 ## 为什么做这个
@@ -17,7 +17,7 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 
 我们想做的是最基础的跨会话连续性：让新会话先接上上一个会话。它只使用本机已有的 session log，不需要额外服务；同一个 workspace 用得越久，可延续的上下文越完整——这是「在本机越来越适合用户习惯」的起点。
 
-## 当前版本做什么（v0.1 · L1）
+## 当前版本做什么（v0.1.1 · L1）
 
 当新会话启动（`agent/created`，`source=startup`）时；或者恢复的会话（`source=resume`）历史里还没有本插件摘要时：
 
@@ -53,7 +53,7 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 
 以当前常见的几类 memory 插件为例（如 `dsh-mnemon`、`@hr98w/dsh-memory`、`@restregular/dsh-memory`；此处只做类型比较，不评价各自实现，也不构成完整清单）：
 
-| 维度 | 常见 memory 插件 | dsh-continual-habbit v0.1 |
+| 维度 | 常见 memory 插件 | dsh-continual-habbit v0.1.1 |
 |---|---|---|
 | 解决的问题 | 长期事实、偏好、项目知识；跨会话召回 | 最近一次会话的上下文与进度；接住「上次 / 继续 / 上次那版」 |
 | 写入 | 模型主动写入，或整理 Agent 归纳，通常需要判断「该记什么」 | 不写记忆库；只读已有 session log |
@@ -73,7 +73,7 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 
 ```mermaid
 flowchart LR
-  subgraph L1[dsh-continual-habbit v0.1 · L1]
+  subgraph L1[dsh-continual-habbit v0.1.1 · L1]
     direction TB
     S1[旧会话 A] --> SCAN[确定性扫描<br/>同 workspace · 按最后人类消息时间]
     S2[旧会话 B] --> SCAN
@@ -101,7 +101,7 @@ Memory：会话/消息 ──模型/整理──> 事实库/向量库 ──检�
 
 ## 自适应用户的习惯：现在与以后
 
-- **现在（v0.1）**：零配置、完全本地、按 workspace 隔离；只读本机已有会话历史，数据不出本机。用得越久，同一个 workspace 能延续的上下文越完整，新会话越少重复解释。它不训练模型、不做用户画像、不自动写规则。
+- **现在（v0.1.1）**：零配置、完全本地、按 workspace 隔离；只读本机已有会话历史，数据不出本机。用得越久，同一个 workspace 能延续的上下文越完整，新会话越少重复解释。它不训练模型、不做用户画像、不自动写规则。
 - **以后（尚未实现）**：从「接上最近会话」逐步走向「适配这个 workspace 的长期习惯」——例如把你确认过的规则、反复出现的流程沉淀下来，让新会话越来越贴合你的做法。具体设计与实现将在后续版本再定。
 
 ## 安装
@@ -125,7 +125,7 @@ dsh plugin --profile <profile> add dsh-continual-habbit
 
 - **只覆盖同一 workspace**：跨 workspace 不注入；
 - 当前只表达「最近一次会话」，不是「应该长期记住的事实」；长期事实仍归 `AGENTS.md`、`HANDOFF.md` 或 memory 插件；
-- 摘要中不含「改了哪些文件」；v0.1 只保证「上次问了什么 / 答了什么」；
+- 摘要中不含「改了哪些文件」；当前版本只保证「上次问了什么 / 答了什么」；
 - 若最近一次会话是测试/空会话，摘要会如实显示它；「更早的会话」列表可用于判断；
 - `source="clear"`（清空上下文）暂不注入；`compact` 后摘要可能被压缩掉，暂不补注入；`resume` 只在历史没有 `source.kind="continuity"` 时补注入；
 - 分支：只允许 `origin` 为 `rewind` 或普通会话参与；`subagent` / `side` / 子代理深度会话排除；seeded 分支无自有人类消息或读不到继承切点时跳过；
