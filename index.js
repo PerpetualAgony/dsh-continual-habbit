@@ -169,8 +169,13 @@ export function buildDigestText({ recent, earlier = [], hasHandoff = false, now 
     }
   }
   lines.push('')
-  lines.push('使用说明：用户说「上次 / 继续 / 刚才 / 上次那版」且没有更明确的指代对象时，默认指上面「最近一次」——即使问题里没有任何关键词，也先看这一条。若本摘要已经能回答用户的问题，直接用摘要作答，不要再 glob / 读 HANDOFF / 调 session_search；本摘要里的会话 id 可以直接当来源引用。只有摘要不够、与问题无关、或用户要细节/证据时才去查（session_event_search / session_event_read 可读该会话，同一 workspace 才可读）。若「最后回答（节选）」里出现「中段省略」，说明原回答更长、这里只展示了首尾；不要把省略部分当成「还没做 / 待决」，需要完整内容再读原会话。若用户给了具体名字或主题，以用户说的为准。'
-    + (hasHandoff ? '本工作区根目录有 HANDOFF.md——它的「当前状态」优先于本摘要。' : ''))
+  lines.push(
+    '使用说明：\n'
+    + '1) 用户说「上次 / 继续 / 刚才 / 上次那版」且没有具体关键词时，默认指上面「最近一次」；若摘要已能回答，直接用摘要作答，不要再 glob / 读 HANDOFF / 调 session_search。本摘要里的会话 id 可直接当来源引用。\n'
+    + '2) 用户给了明确名称、术语、项目或主题（关键词）时，不要默认「最近一次」：先用 session_search / session_event_search 按关键词在本 workspace 搜（混合问题「上次那个 X」先关键词过滤、再按时间就近）；有匹配就用匹配会话，无匹配再回退「最近一次」并说明不确定。纯 L1 未启用会话搜索工具时，用「更早的会话」标题判断，或直接说明无法定位。\n'
+    + '3) 摘要不够、与问题无关、或用户要细节/证据时，再查 session_event_search / session_event_read（同一 workspace 才可读）。若「最后回答（节选）」里有「中段省略」，原回答更长、这里只展示首尾；不要把省略部分当成「还没做 / 待决」，需要完整内容再读原会话。若用户给了具体名字或主题，以用户说的为准。'
+    + (hasHandoff ? '本工作区根目录有 HANDOFF.md——它的「当前状态」优先于本摘要。' : '')
+  )
   lines.push('</system-reminder>')
   return lines.join('\n')
 }

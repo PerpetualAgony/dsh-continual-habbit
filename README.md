@@ -23,7 +23,7 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 
 1. 列出**同一 workspace**（cwd 完全相同）的历史会话；排除当前会话、`subagent`、`side`、子代理深度会话与已归档会话；
 2. 对 fork / `rewind` 分支只读取**自有事件**（`seq >= inheritedEventCount`），不把继承的父历史重复计为一次会话活动；没有自有活动的分支跳过；
-3. 按「最后一条**人类** user 消息的时间」排序（不是文件时间、不是会话创建时间、不是关键词命中）；
+3. 按「最后一条**人类** user 消息的时间」排序（摘要的「最近一次」只按时间排序，不按文件时间、会话创建时间或关键词命中）；
 4. 取最近 1 条：最后一个人问了什么 + 最后一条带文本的回答（过长保留首尾并标注省略）；再附最多 3 条更早会话标题；
 5. 通过 `agent.inject()` 注入一段 `<system-reminder>` 摘要（`source.kind="continuity"`），作为新会话第一步的上下文。
 
@@ -35,6 +35,19 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 - 写操作仅限 `$DSH_HOME/continuity/` 下的派生 receipt（默认开启）和 debug JSONL（默认关闭），不存摘要正文。
 
 当前版本**不提供**长期事实库、`mem_*` 工具、主动调用命令或 UI 面板；摘要只在会话开始 / 缺失时的恢复路径自动注入。
+
+## 最近一次，还是关键词？
+
+摘要本身在会话创建时生成，此时还没看到第一条用户消息，所以它不做关键词路由——只提供按时间就近的「最近一次」。真正的路由写在摘要的使用说明里，由模型结合已有会话搜索工具完成：
+
+| 你的第一条消息 | 应该走哪条路 |
+|---|---|
+| 「上次 / 继续 / 刚才 / 上次那版」等纯时间指代，没有具体关键词 | 直接用摘要里的「最近一次」（按最后人类消息时间） |
+| 明确名称、术语、项目或主题（关键词） | 优先按关键词搜本 workspace 会话：`session_search` / `session_event_search` |
+| 混合：「上次那个 X」 | 先用关键词过滤，再在匹配结果里按时间就近 |
+| 关键词没有匹配 | 回退到「最近一次」，并说明不确定 |
+
+> 纯 L1 不打包会话搜索工具；如果当前 DSH 环境没有启用 `session-query` / `tool-session-query`，关键词路径只能依赖摘要里的「更早的会话」标题和原会话工具，无法做全文关键词匹配。
 
 ## 与 memory 插件：联系与差别
 
@@ -118,6 +131,7 @@ dsh plugin --profile <profile> add dsh-continual-habbit
 - 分支：只允许 `origin` 为 `rewind` 或普通会话参与；`subagent` / `side` / 子代理深度会话排除；seeded 分支无自有人类消息或读不到继承切点时跳过；
 - 恢复会话查历史优先用 `agent.session.readEvents()`，旧宿主回退 `snapshotEvents()`；
 - 若 workspace 根目录存在 `HANDOFF.md`，摘要会提示它的「当前状态」优先于本摘要；没有也能正常工作；
+- 关键词查询依赖 DSH 已启用的会话搜索工具；本插件只把「时间指代→就近」「关键词→搜索」的路由写进摘要使用说明，不内置搜索索引；
 - 摘要长度：用户问题 ≤260 字、回答 ≤1000 字（超出时保留首尾并标「中段省略 N 字」）、最多 4 个会话；可在 `index.js` 顶部 `DEFAULTS` 调整。
 
 ## 测试
@@ -126,7 +140,7 @@ dsh plugin --profile <profile> add dsh-continual-habbit
 node test/run.mjs
 ```
 
-覆盖 18 项：排序与时间指代、注入/标记过滤、图片消息、摘要转义与截断、archived/side/subagent 过滤、fork/rewind 继承前缀与自有事件、resume 补注入与去重、receipt/debug 行为、DSH 0.3 `readEvents()` 优先/回退。
+覆盖 19 项：排序与时间指代、时间指代/关键词路由文案、注入/标记过滤、图片消息、摘要转义与截断、archived/side/subagent 过滤、fork/rewind 继承前缀与自有事件、resume 补注入与去重、receipt/debug 行为、DSH 0.3 `readEvents()` 优先/回退。
 
 ## 文件
 

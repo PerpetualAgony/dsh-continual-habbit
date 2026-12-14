@@ -124,6 +124,20 @@ test('buildDigestText: escapes closing tag in dynamic content (no frame breakout
   assert.match(text, /c<\\\/system-reminder>d/)
 })
 
+test('buildDigestText: routes temporal references to recency and keyword queries to keyword search', () => {
+  const text = buildDigestText({
+    recent: { sessionId: 's', title: '最近会话', activity: T('2026-12-14T17:30:00+08:00'), lastUserText: '上次的问题', lastAssistantText: '上次的回答' },
+    earlier: [],
+    hasHandoff: false,
+    now: T('2026-12-14T18:00:00+08:00'),
+  })
+  assert.match(text, /没有具体关键词时，默认指上面「最近一次」/)
+  assert.match(text, /明确名称、术语、项目或主题（关键词）时，不要默认「最近一次」/)
+  assert.match(text, /先用 session_search \/ session_event_search 按关键词/)
+  assert.match(text, /先关键词过滤、再按时间就近/)
+  assert.match(text, /无匹配再回退「最近一次」并说明不确定/)
+})
+
 test('formatAge / compact basics', () => {
   assert.equal(formatAge(T('2026-12-02T11:57:07+08:00'), T('2026-12-14T17:30:00+08:00')), '12 天前')
   assert.equal(formatAge(T('2026-12-14T17:29:00+08:00'), T('2026-12-14T17:30:00+08:00')), '1 分钟前')
