@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Cross-session continuity",
+    "description": "At every new session start, injects this workspace's most recent session activity, ranked by the time of the last human message — no keywords, no LLM. Resolves anchor-free references like \"last time\" or \"continue\"."
+  }
+}

@@ -1,0 +1,9 @@
+# dsh-continual-habbit — L1: 新会话自动注入「本工作区最近一次会话活动」
+#
+# 这是一个 host-only 插件：没有 client 半边、没有工具、没有额外 provider。
+# 它在每个新会话开始（agent/created, source=startup）时，从 session log 推导
+# 出「按最后一条人类消息时间排序」的最近会话，并通过 agent.inject() 注入一段
+# <system-reminder> 摘要。不调用 LLM、不发起网络请求，只写本地 receipt/debug。
+- insert:
+    - id: continuity
+      name: 'dsh-continual-habbit'

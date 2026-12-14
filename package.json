@@ -1,0 +1,49 @@
+{
+  "name": "dsh-continual-habbit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Cross-session continuity for DeepSeek Harness: auto-inject this workspace's most recent session activity at session start.",
+  "license": "MIT",
+  "author": "PerpetualAgony",
+  "homepage": "https://github.com/PerpetualAgony/dsh-continual-habbit#readme",
+  "bugs": {
+    "url": "https://github.com/PerpetualAgony/dsh-continual-habbit/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/PerpetualAgony/dsh-continual-habbit.git"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "session",
+    "continuity"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "LICENSE",
+    "test"
+  ],
+  "scripts": {
+    "test": "node test/run.mjs"
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.3.0-rc.2"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
