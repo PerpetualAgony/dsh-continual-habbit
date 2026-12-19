@@ -1,6 +1,6 @@
 {
   "name": "dsh-continual-habbit",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "type": "module",
   "description": "Cross-session continuity for DeepSeek Harness: inject the latest session digest and maintain repeated workspace rules.",
   "license": "MIT",
@@ -42,7 +42,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {

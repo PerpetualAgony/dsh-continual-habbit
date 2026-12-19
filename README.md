@@ -2,8 +2,10 @@
 
 **让 DeepSeek Harness 在同一个 workspace 里接住上一次会话，并逐步适应用户的工作习惯。**
 
-> 当前发布版本：**v0.2.1 · L1 + L2 结构**。新会话开始时，自动注入本 workspace 最近一次会话的活动摘要；L2 把反复出现的人类指令写成 workspace 规则。
+> 当前发布版本：**v0.2.2 · L1 + L2 结构**。新会话开始时，自动注入本 workspace 最近一次会话的活动摘要；L2 把反复出现的人类指令写成 workspace 规则。
+> v0.2.2 适配 DSH 0.3.0-rc.4：`engines.dsh` 升到 `^0.3.0-rc.4`（插件行为不变）。
 > v0.2.1 修复 PTC 模式嵌套工具调用（`tool/ptc-dispatch`）的 check 识别；语义评审按每批 2 对调用当前模型、增大 token 预算并在解析失败时退回逐对重试；修正 global.md 的 scope/timestamp 显示。
+> DSH 版本要求：`^0.3.0-rc.4`（当前验证版本 0.3.0-rc.4）。
 > 不需要额外的 provider / embedding；L1 不需要手动触发；L2 的重复规则（≥3 次）自动写入，1–2 次或未明确登记的指令作为候选等待审核；语义冲突评审使用 DSH 当前模型（可关闭）。
 
 ## 为什么做这个
@@ -18,7 +20,7 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 
 我们想做的是最基础的跨会话连续性：让新会话先接上上一个会话。它只使用本机已有的 session log，不需要额外服务；同一个 workspace 用得越久，可延续的上下文越完整——这是「在本机越来越适合用户习惯」的起点。
 
-## L1 做什么（v0.1.1 起已发布，v0.2.1 保持）
+## L1 做什么（v0.1.1 起已发布，v0.2.2 保持）
 
 当新会话启动（`agent/created`，`source=startup`）时；或者恢复的会话（`source=resume`）历史里还没有本插件摘要时：
 
@@ -110,7 +112,7 @@ CLI 默认使用当前目录作为 workspace；`--data-dir` 可指定 continuity
 
 以当前常见的几类 memory 插件为例（如 `dsh-mnemon`、`@hr98w/dsh-memory`、`@restregular/dsh-memory`；此处只做类型比较，不评价各自实现，也不构成完整清单）：
 
-| 维度 | 常见 memory 插件 | dsh-continual-habbit v0.2.1 |
+| 维度 | 常见 memory 插件 | dsh-continual-habbit v0.2.2 |
 |---|---|---|
 | 解决的问题 | 长期事实、偏好、项目知识；跨会话召回 | 最近一次会话的上下文与进度；接住「上次 / 继续 / 上次那版」 |
 | 写入 | 模型主动写入，或整理 Agent 归纳，通常需要判断「该记什么」 | L1 不写记忆库，只读 session log；L2 把反复出现的人类指令写成 workspace 规则（或由人审核候选） |
@@ -130,7 +132,7 @@ CLI 默认使用当前目录作为 workspace；`--data-dir` 可指定 continuity
 
 ```mermaid
 flowchart LR
-  subgraph L1[dsh-continual-habbit v0.2.1 · L1]
+  subgraph L1[dsh-continual-habbit v0.2.2 · L1]
     direction TB
     S1[旧会话 A] --> SCAN[确定性扫描<br/>同 workspace · 按最后人类消息时间]
     S2[旧会话 B] --> SCAN
@@ -158,7 +160,7 @@ Memory：会话/消息 ──模型/整理──> 事实库/向量库 ──检�
 
 ## 自适应用户的习惯：现在与以后
 
-- **现在（v0.2.1）**：L1 保持本地、按 workspace 隔离；L2 结构从历史人类消息里提取出现 3 次及以上的指令（可跨会话或同会话），写进 workspace `AGENTS.md` 受管区块；1–2 次或未明确登记的指令留给人工审核。数据不出本机，不训练模型，不做用户画像。
+- **现在（v0.2.2）**：L1 保持本地、按 workspace 隔离；L2 结构从历史人类消息里提取出现 3 次及以上的指令（可跨会话或同会话），写进 workspace `AGENTS.md` 受管区块；1–2 次或未明确登记的指令留给人工审核。数据不出本机，不训练模型，不做用户画像。
 - **以后（尚未实现）**：D 类统一执行检查（规则已写进 `AGENTS.md`/skill 但未执行）与 L3 流程 skill。它们需要在 L2 规则质量、审核负担和误报率上经过实测后再定。
 
 ## 安装
