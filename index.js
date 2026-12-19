@@ -17,8 +17,10 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { observeWorkspace, runL2Command } from './l2.js'
 
 export const name = 'dsh-continual-habbit'
+export const inject = ['commands']
 
 /** Tunables (edit here; the row carries no validated Config). */
 export const DEFAULTS = {
@@ -35,6 +37,31 @@ export const DEFAULTS = {
   receipts: true,
   /** Append sanitized JSONL diagnostics to <dataDir>/debug/continuity.jsonl. */
   debug: false,
+  /** L2 workspace rules: repeated (>=3 human messages) or explicitly registered; set enabled=false to disable. */
+  l2: {
+    enabled: true,
+    tokenBudget: 600,
+    minRepeatsForAuto: 3,
+    maxTextChars: 180,
+    /** Lifecycle: score half-life; inactive -> dormant; dormant -> forgotten. */
+    halfLifeDays: 30,
+    dormantAfterDays: 45,
+    forgetAfterDays: 90,
+    candidateExpireDays: 90,
+    compressedDormantAfterDays: 30,
+    humanFirstDays: 1,
+    humanRepeatDays: 0.5,
+    modelUseDays: 0.1,
+    correctionPenalty: 0.25,
+    modelEventLimit: 100,
+    /** Offline semantic conflict review: uses the current agent/default model via ctx.llm. */
+    semanticReview: true,
+    semanticMaxPairs: 6,
+    semanticMinConfidence: 0.6,
+    semanticMaxTokens: 900,
+    /** Optional explicit route override; default resolves the current agent/default model. */
+    semanticModel: undefined,
+  },
 }
 
 const REMINDER_CLOSE = '</system-reminder>'
@@ -592,9 +619,89 @@ function digestReceipt(result) {
  * Cordis plugin entry. Never throws into agent creation: any digest failure is
  * logged and the session starts normally without it.
  */
+function resolveCurrentModelSelection(ctx, cfg, agent) {
+  const configured = cfg?.l2?.semanticModel
+  if (configured && typeof configured === 'object' && configured.provider && configured.model) {
+    return { provider: configured.provider, model: configured.model }
+  }
+  try {
+    const current = agent?.model?.current?.()
+    if (current?.provider && current?.model) return { provider: current.provider, model: current.model }
+  } catch { /* ignore */ }
+  try {
+    const service = ctx.get?.('agentDefaultModel') ?? ctx.agentDefaultModel
+    const selection = service?.currentSelection?.()
+    if (selection?.provider && selection?.model) return { provider: selection.provider, model: selection.model }
+  } catch { /* ignore */ }
+  return null
+}
+
+/** Use the current DSH model route for offline semantic conflict review; no separate provider/key. */
+function createSemanticReviewer(ctx, cfg, agent) {
+  const llm = ctx.get?.('llm') ?? ctx.llm
+  if (!llm || typeof llm.stream !== 'function') return undefined
+  return {
+    async review(prompt) {
+      const selection = resolveCurrentModelSelection(ctx, cfg, agent)
+      if (!selection) throw new Error('当前没有可用的模型选择（provider/model）')
+      let text = ''
+      for await (const chunk of llm.stream({
+        provider: selection.provider,
+        model: selection.model,
+        messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
+        maxTokens: Number.isFinite(cfg?.l2?.semanticMaxTokens) ? cfg.l2.semanticMaxTokens : 900,
+        temperature: 0,
+      })) {
+        if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+      }
+      return { text, provider: selection.provider, model: selection.model }
+    },
+  }
+}
+function registerL2Command(ctx, cfg) {
+  if (!ctx?.commands || typeof ctx.commands.register !== 'function') return
+  const handler = async (invocation) => {
+    try {
+      const header = invocation?.agent?.session?.header ?? invocation?.session?.header
+      const workspace = normalizeCwd(header?.cwd)
+      if (!workspace) return { kind: 'error', text: 'L2 command: cannot resolve the current workspace path.' }
+      return await runL2Command({
+        workspace,
+        dataDir: cfg.dataDir,
+        rawInput: invocation?.rawInput ?? '',
+        options: { ...(cfg.l2 && typeof cfg.l2 === 'object' ? cfg.l2 : {}) },
+        tokenBudget: cfg.l2?.tokenBudget,
+        semanticReviewer: createSemanticReviewer(ctx, cfg, invocation?.agent),
+      })
+    } catch (error) {
+      return { kind: 'error', text: 'L2 command failed: ' + (error?.message ?? String(error)) }
+    }
+  }
+  const register = () => ctx.commands.register({
+    definitionId: 'dsh-continual-habbit-l2',
+    name: 'l2',
+    description: 'Review L2 rules and conflicts (non-blocking)',
+    input: { hint: '[list|approve <id>|reject <id>|register <text>|hit <id>|correct <id>|conflicts|lifecycle|help]' },
+    handler,
+  })
+  try {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(function* () {
+        yield async () => {}
+        yield register()
+      }, 'dsh-continual-habbit-l2-command')
+    } else {
+      const dispose = register()
+      if (typeof dispose === 'function' && typeof ctx.on === 'function') ctx.on('dispose', dispose)
+    }
+  } catch (error) {
+    try { ctx.logger?.warn?.(`dsh-continual-habbit: /l2 command registration failed: ${error?.stack ?? error}`) } catch { /* ignore */ }
+  }
+}
 export function apply(ctx, config = {}) {
   const cfg = { ...DEFAULTS, ...(config && typeof config === 'object' ? config : {}) }
   const injected = new Set()
+  registerL2Command(ctx, cfg)
 
   ctx.on('agent/disposed', (payload) => {
     try {
@@ -647,6 +754,47 @@ export function apply(ctx, config = {}) {
       if (!cwd) {
         recordReceipt(cfg, sessionId, { source, state: 'failed', reason: 'missing-cwd' }, ctx)
         return
+      }
+
+      // L2 runs in the background and never blocks or fails session creation. It
+      // scans prior sessions of this workspace: repeated directives become
+      // workspace rules in AGENTS.md (next session sees them), single directives
+      // stay candidates for 'node l2-review.mjs'. See l2.js / DESIGN.md.
+      if (source === 'startup' && cfg.l2?.enabled !== false && existsSync(header.cwd)) {
+        try {
+          observeWorkspace({
+            source: sessionSource,
+            cwdRaw: header.cwd,
+            currentId: sessionId,
+            archivedIds: archivedSessionIds(ctx),
+            dataDir: cfg.dataDir,
+            options: cfg.l2,
+            semanticReviewer: cfg.l2?.semanticReview !== false ? createSemanticReviewer(ctx, cfg, agent) : undefined,
+          }).then((info) => {
+            if (info && (info.added?.length || info.promoted?.length || info.changed)) {
+              debugEvent(cfg, {
+                stage: 'l2',
+                sessionId,
+                scanned: info.scanned,
+                added: info.added,
+                promoted: info.promoted,
+                active: info.active,
+                agentsFile: info.agentsFile,
+                semantic: info.semantic,
+              }, ctx)
+              try {
+                ctx.logger?.info?.('dsh-continual-habbit: L2 scanned ' + (info.scanned ?? 0) + ' sessions; added ' + (info.added?.length ?? 0) + ', promoted ' + (info.promoted?.length ?? 0))
+              } catch { /* ignore logger failures */ }
+            }
+          }).catch((error) => {
+            debugEvent(cfg, { stage: 'l2-failure', sessionId, error: { name: error?.name, message: error?.message } }, ctx)
+            try {
+              ctx.logger?.warn?.('dsh-continual-habbit: L2 observation failed for ' + sessionId + ': ' + (error?.stack ?? error))
+            } catch { /* ignore logger failures */ }
+          })
+        } catch (error) {
+          debugEvent(cfg, { stage: 'l2-failure', sessionId, error: { name: error?.name, message: error?.message } }, ctx)
+        }
       }
 
       const result = await withTimeout(

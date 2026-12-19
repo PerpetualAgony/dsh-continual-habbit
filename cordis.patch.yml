@@ -1,9 +1,12 @@
-# dsh-continual-habbit — L1: 新会话自动注入「本工作区最近一次会话活动」
+# dsh-continual-habbit — L1 新会话摘要 + L2 结构（workspace 规则）
 #
-# 这是一个 host-only 插件：没有 client 半边、没有工具、没有额外 provider。
-# 它在每个新会话开始（agent/created, source=startup）时，从 session log 推导
-# 出「按最后一条人类消息时间排序」的最近会话，并通过 agent.inject() 注入一段
-# <system-reminder> 摘要。不调用 LLM、不发起网络请求，只写本地 receipt/debug。
+# host-only 插件：没有 client 半边、没有工具、没有额外 provider。
+# L1：新会话开始（agent/created, source=startup）时，按最后一条人类消息时间
+#     生成最近会话摘要并 agent.inject() 注入。
+# L2：启动时后台扫描同 workspace 历史人类消息，把反复指令写入 workspace
+#     AGENTS.md 受管区块；1–2 次或未明确登记作候选，用 l2-review.mjs 审核；
+#     对话里「记住：…」/「登记为规则：…」或 CLI add/register 可明确登记。
+# 不调用 LLM、不发起网络请求；只写本地 continuity 数据与 AGENTS.md 受管区块。
 - insert:
     - id: continuity
       name: 'dsh-continual-habbit'
