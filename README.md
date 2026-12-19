@@ -2,7 +2,8 @@
 
 **让 DeepSeek Harness 在同一个 workspace 里接住上一次会话，并逐步适应用户的工作习惯。**
 
-> 当前发布版本：**v0.2.0 · L1 + L2 结构**。新会话开始时，自动注入本 workspace 最近一次会话的活动摘要；L2 把反复出现的人类指令写成 workspace 规则。
+> 当前发布版本：**v0.2.1 · L1 + L2 结构**。新会话开始时，自动注入本 workspace 最近一次会话的活动摘要；L2 把反复出现的人类指令写成 workspace 规则。
+> v0.2.1 修复 PTC 模式嵌套工具调用（`tool/ptc-dispatch`）的 check 识别；语义评审按每批 2 对调用当前模型、增大 token 预算并在解析失败时退回逐对重试；修正 global.md 的 scope/timestamp 显示。
 > 不需要额外的 provider / embedding；L1 不需要手动触发；L2 的重复规则（≥3 次）自动写入，1–2 次或未明确登记的指令作为候选等待审核；语义冲突评审使用 DSH 当前模型（可关闭）。
 
 ## 为什么做这个
@@ -17,7 +18,7 @@ DSH 的每个 session 上下文彼此独立。新开会话时，你往往要说�
 
 我们想做的是最基础的跨会话连续性：让新会话先接上上一个会话。它只使用本机已有的 session log，不需要额外服务；同一个 workspace 用得越久，可延续的上下文越完整——这是「在本机越来越适合用户习惯」的起点。
 
-## L1 做什么（v0.1.1 起已发布，v0.2.0 保持）
+## L1 做什么（v0.1.1 起已发布，v0.2.1 保持）
 
 当新会话启动（`agent/created`，`source=startup`）时；或者恢复的会话（`source=resume`）历史里还没有本插件摘要时：
 
@@ -57,7 +58,7 @@ L1 **不提供**长期事实库、`mem_*` 工具、主动调用命令或 UI 面�
     - 与手写 `AGENTS.md`（workspace + global）的冲突：按行解析手写规则（跳过受管区块）；L2 规则与之冲突时不能保留 active——active 会被降回 candidate 并生成 open conflict（`manual:true`），`approve` 也会被挡住，直到你修改或删除 `AGENTS.md` 里的冲突行后再 approve；手写规则本身不会被插件改动。
     - 历史/批量重算：`lifecycle` / 启动扫描会对已同时 active 的规则做冲突检查——人类规则优先于自动规则，自动 vs 自动保留分高者，人类 vs 人类保留分高者并把另一条降为 candidate + open conflict；对 active 规则与手写 `AGENTS.md` 的冲突也会降为 candidate + open conflict。
     - 词法检测已补充常见同义写法归一（`md`/`Markdown`、`word`/`docx`、`ppt`/`slides`）与数字/比例差异（如 16:9 vs 4:3 → `numeric-difference`）；仍是确定性启发式，改写成其他措辞或语义隐含冲突仍可能漏，也可能误报；手写 `AGENTS.md` 按行解析，复杂 Markdown/多行规则可能漏读。
-    - **离线语义冲突评审（2026-12-19 实现，默认使用当前模型）**：词法没判为冲突、但内容有重合的 L2 规则对（最多 `semanticMaxPairs=6` 对，缓存按规则内容 hash）交给当前模型判断 `conflict / refine / unrelated / uncertain`；支持改写成不同措辞、隐含矛盾、格式/顺序冲突等模糊语义。**自动**在 workspace 启动扫描的后台执行（不阻塞会话），也可用 `/l2 semantic` 手动重跑；模型 = 当前 agent 的模型选择，取不到时用默认模型；只生成 `open conflict`（`semantic:true`，含置信度/理由/模型），并把冲突的新 active 规则降回 candidate，**不会自动删除规则**；手写 `AGENTS.md` 仍只用词法/行解析检查，暂不送模型。未使用本地 NLI 模型；调用的是 DSH 现有模型路由，不新增 provider/密钥。
+    - **离线语义冲突评审（2026-12-19 实现，默认使用当前模型）**：词法没判为冲突、但内容有重合的 L2 规则对（最多 `semanticMaxPairs=6` 对，每批最多 `semanticBatchSize=2` 对，`semanticMaxTokens=2048`，解析失败时退回逐对重试；缓存按规则内容 hash）交给当前模型判断 `conflict / refine / unrelated / uncertain`；支持改写成不同措辞、隐含矛盾、格式/顺序冲突等模糊语义。**自动**在 workspace 启动扫描的后台执行（不阻塞会话），也可用 `/l2 semantic` 手动重跑；模型 = 当前 agent 的模型选择，取不到时用默认模型；只生成 `open conflict`（`semantic:true`，含置信度/理由/模型），并把冲突的新 active 规则降回 candidate，**不会自动删除规则**；手写 `AGENTS.md` 仍只用词法/行解析检查，暂不送模型。未使用本地 NLI 模型；调用的是 DSH 现有模型路由，不新增 provider/密钥。
   - 审计：每条规则保留最多 50 条 `history`（时间、from、to、reason）；`node l2-review.mjs lifecycle [--now MS]` 可手动推进并查看状态转换。
   - 历史日志：每次写入会在 JSON 旁生成可读的 Markdown 日志（`rules/workspace-<hash>.md`、`rules/global.md`），含规则、分数、证据、模型事件、状态转换与冲突；Markdown 是单向生成的投影，不作为运行时输入。
   - 冲突处理入口：`node l2-review.mjs list` 查看 open conflicts；对冲突中的新规则执行 `approve <new-id>`（L2 冲突时保留新规则、旧规则转 dormant）或 `reject <new-id>`（保留旧规则）；与手写 `AGENTS.md` 冲突时先编辑 `AGENTS.md`，再 `approve`。
@@ -65,7 +66,7 @@ L1 **不提供**长期事实库、`mem_*` 工具、主动调用命令或 UI 面�
 - **自动可观测检查（2026-12-19 实现，非 D 类）**：带 `check` 的 active 规则会在启动扫描时检查：
   - `check=markdown-first`：文档请求会话里若先写 `.md` 再写 `.docx/.pdf/.pptx`（或只写 `.md`）→ 记模型命中（`hit`）；先写重格式 → 记违规（`violation`，按改正惩罚降权）；
   - `check=forbidden-terms:词1,词2`：规则生效后的助手回复出现这些词 → 记违规；
-  - `check=skill:名称`：规则生效后调用了该 skill → 记命中。
+  - `check=skill:名称`：规则生效后调用了该 skill → 记命中（包含 PTC 模式下 `tool/ptc-dispatch` 的嵌套调用）。
   - 事件保存在规则 `modelEvents`（含 sessionId/seq/checkId/证据），自动去重；**只覆盖这些确定性信号**；任意语义规则的“是否真的使用/遵守”仍需后续 D 类检查，当前不能自动判断。
   - 规则可带 `check` 字段（审核时 `--check`）；未识别的 `check` 文本不会自动执行，只保留给 D 类或人工。
 - **global 作用域（2026-12-19 实现）**：`--scope global`（或 `--global`）操作 `$DSH_HOME/AGENTS.md` 受管区块与 `rules/global.json`；global 规则只能显式 `add/register/approve`，不会从反复出现的 workspace 消息自动升级；global 使用更保守的老化阈值。
@@ -109,7 +110,7 @@ CLI 默认使用当前目录作为 workspace；`--data-dir` 可指定 continuity
 
 以当前常见的几类 memory 插件为例（如 `dsh-mnemon`、`@hr98w/dsh-memory`、`@restregular/dsh-memory`；此处只做类型比较，不评价各自实现，也不构成完整清单）：
 
-| 维度 | 常见 memory 插件 | dsh-continual-habbit v0.2.0 |
+| 维度 | 常见 memory 插件 | dsh-continual-habbit v0.2.1 |
 |---|---|---|
 | 解决的问题 | 长期事实、偏好、项目知识；跨会话召回 | 最近一次会话的上下文与进度；接住「上次 / 继续 / 上次那版」 |
 | 写入 | 模型主动写入，或整理 Agent 归纳，通常需要判断「该记什么」 | L1 不写记忆库，只读 session log；L2 把反复出现的人类指令写成 workspace 规则（或由人审核候选） |
@@ -129,7 +130,7 @@ CLI 默认使用当前目录作为 workspace；`--data-dir` 可指定 continuity
 
 ```mermaid
 flowchart LR
-  subgraph L1[dsh-continual-habbit v0.2.0 · L1]
+  subgraph L1[dsh-continual-habbit v0.2.1 · L1]
     direction TB
     S1[旧会话 A] --> SCAN[确定性扫描<br/>同 workspace · 按最后人类消息时间]
     S2[旧会话 B] --> SCAN
@@ -157,7 +158,7 @@ Memory：会话/消息 ──模型/整理──> 事实库/向量库 ──检�
 
 ## 自适应用户的习惯：现在与以后
 
-- **现在（v0.2.0）**：L1 保持本地、按 workspace 隔离；L2 结构从历史人类消息里提取出现 3 次及以上的指令（可跨会话或同会话），写进 workspace `AGENTS.md` 受管区块；1–2 次或未明确登记的指令留给人工审核。数据不出本机，不训练模型，不做用户画像。
+- **现在（v0.2.1）**：L1 保持本地、按 workspace 隔离；L2 结构从历史人类消息里提取出现 3 次及以上的指令（可跨会话或同会话），写进 workspace `AGENTS.md` 受管区块；1–2 次或未明确登记的指令留给人工审核。数据不出本机，不训练模型，不做用户画像。
 - **以后（尚未实现）**：D 类统一执行检查（规则已写进 `AGENTS.md`/skill 但未执行）与 L3 流程 skill。它们需要在 L2 规则质量、审核负担和误报率上经过实测后再定。
 
 ## 安装
@@ -200,7 +201,7 @@ npm test
 # 等价于：node test/run.mjs && node test/l2.mjs
 ```
 
-覆盖 49 项：L1 19 项（排序与时间指代、路由文案、注入/标记过滤、图片消息、转义与截断、archived/side/subagent 过滤、fork/rewind 自有事件、resume 补注入与去重、receipt/debug、DSH 0.3 `readEvents()` 优先/回退）；L2 30 项（指令提取与噪声过滤、重复 3 次自动激活（跨会话与同会话）、候选审核与明确登记、受管区块幂等与 token 预算、后台观察、CLI、生命周期评分/衰减/休眠/遗忘、预算压缩、候选过期、审计、dormant 恢复、`forget`、`supersedes`、冲突检测与冲突处理、手动 AGENTS 冲突、历史 active 批量重算、人工/模型/改正权重、模型使用后改正检测、可观测检查、`compressed`、global 作用域、Markdown 日志、`/l2` 命令、语义评审、跨作用域优先级）。
+覆盖 51 项：L1 19 项（排序与时间指代、路由文案、注入/标记过滤、图片消息、转义与截断、archived/side/subagent 过滤、fork/rewind 自有事件、resume 补注入与去重、receipt/debug、DSH 0.3 `readEvents()` 优先/回退）；L2 32 项（指令提取与噪声过滤、重复 3 次自动激活（跨会话与同会话）、候选审核与明确登记、受管区块幂等与 token 预算、后台观察、CLI、生命周期评分/衰减/休眠/遗忘、预算压缩、候选过期、审计、dormant 恢复、`forget`、`supersedes`、冲突检测与冲突处理、手动 AGENTS 冲突、历史 active 批量重算、人工/模型/改正权重、模型使用后改正检测、可观测检查（含 PTC 嵌套调用）、`compressed`、global 作用域、Markdown 日志、`/l2` 命令、语义评审（含分批与逐对重试）、跨作用域优先级）。
 
 ## 文件
 

@@ -667,6 +667,26 @@ test('observable checks: markdown-first hit/violation, forbidden-terms and skill
   assert.ok(computeRuleScore(md, now + 5000) < computeRuleScore(withHitOnly, now + 5000), 'a violation must reduce the score')
 })
 
+test('observable checks: PTC nested dispatch recognized for skill and markdown-first', () => {
+  const now = Date.parse('2026-12-19T12:00:00+08:00') + 60000
+  const base = { status: 'active', createdAt: now - 5000, approvedAt: now - 5000, lastActiveAt: now - 5000, auto: false, explicit: false, source: 'manual', occurrences: 0, sessions: [], days: [], evidence: [], history: [] }
+  const md = { ...base, id: 'R-md-ptc', text: '文档先 Markdown', check: 'markdown-first' }
+  const skill = { ...base, id: 'R-skill-ptc', text: '做表用 office', check: 'skill:office' }
+  const human = (seq, text, time) => ({ type: 'user/message', seq, time, data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } })
+  const dispatch = (seq, name, args, time) => ({ type: 'tool/ptc-dispatch', seq, time, data: { name, arguments: args } })
+  const s1 = { sessionId: 'ptc1', events: [human(1, '请给我一份文档报告', now), dispatch(2, 'write', { path: 'report.md' }, now + 1000), dispatch(3, 'bash', { command: 'convert report.md report.docx' }, now + 2000)] }
+  const s2 = { sessionId: 'ptc2', events: [dispatch(1, 'skill', { name: 'office' }, now + 1000)] }
+  const first = applyObservableChecks({ rules: [md, skill], sessions: [s1, s2], now: now + 5000 })
+  assert.equal(first.added, 2)
+  assert.equal(md.modelHits, 1)
+  assert.equal(md.violationCount ?? 0, 0)
+  assert.equal(skill.modelHits, 1)
+  const again = applyObservableChecks({ rules: [md, skill], sessions: [s1, s2], now: now + 6000 })
+  assert.equal(again.added, 0, 'PTC observable events must be idempotent')
+  assert.equal(md.modelHits, 1)
+  assert.equal(skill.modelHits, 1)
+})
+
 test('compressed state: budget -> compressed -> dormant -> forgotten; new evidence restores; Markdown journal', () => {
   const now = Date.parse('2026-12-19T12:00:00+08:00')
   const day = 86400000
@@ -705,10 +725,12 @@ test('global scope: explicit rule writes global AGENTS.md and stays isolated fro
   const workspace = tempDir('scope-ws')
   const globalRule = addManualRule({ workspace, text: '文档类交付先从 Markdown 开始', dataDir, scope: 'global', now })
   assert.equal(globalRule.rule.status, 'active')
+  assert.equal(globalRule.rule.scope, 'global')
   const globalAgents = join(root, 'AGENTS.md')
   assert.ok(existsSync(globalAgents) && readFileSync(globalAgents, 'utf8').includes(globalRule.rule.id))
   assert.ok(!existsSync(join(workspace, 'AGENTS.md')), 'global rules must not write the workspace AGENTS.md')
   const workspaceRule = addManualRule({ workspace, text: '代码修改后先跑测试', dataDir, scope: 'workspace', now: now + 1000 })
+  assert.equal(workspaceRule.rule.scope, 'workspace')
   const workspaceAgents = readFileSync(join(workspace, 'AGENTS.md'), 'utf8')
   assert.ok(workspaceAgents.includes(workspaceRule.rule.id))
   assert.ok(!workspaceAgents.includes(globalRule.rule.id))
@@ -719,7 +741,11 @@ test('global scope: explicit rule writes global AGENTS.md and stays isolated fro
   assert.equal(workspaceLoaded.registry.rules.filter(rule => rule.status === 'active').length, 1)
   assert.notEqual(globalLoaded.registryFile, workspaceLoaded.registryFile)
   runLifecycle({ scope: 'global', dataDir, now: now + 2000 })
-  assert.equal(loadWorkspaceRules({ workspace, dataDir, scope: 'global' }).registry.rules.find(rule => rule.id === globalRule.rule.id).status, 'active')
+  const globalAfter = loadWorkspaceRules({ workspace, dataDir, scope: 'global' })
+  assert.equal(globalAfter.registry.rules.find(rule => rule.id === globalRule.rule.id).status, 'active')
+  const globalMd = readFileSync(globalAfter.registryFile.replace(/\.json$/, '.md'), 'utf8')
+  assert.ok(globalMd.includes('scope=global') && !globalMd.includes('scope=workspace'), 'global journal must show global scope')
+  assert.ok(globalMd.includes('Updated: ') && !globalMd.includes('Updated: -'), 'global journal must show a timestamp')
   rmSync(root, { recursive: true, force: true })
   rmSync(workspace, { recursive: true, force: true })
 })
@@ -794,6 +820,36 @@ test('semantic review (automatic scan): current-model verdict holds new active r
   const again = await observeWorkspace({ source, cwdRaw: workspace, currentId: 'cur2', dataDir, options: { enabled: true }, semanticReviewer: reviewer })
   assert.equal(calls(), 1, 'cached pair must not call the model again')
   assert.equal(again.semantic.reviewed, 0)
+  rmSync(workspace, { recursive: true, force: true })
+  rmSync(dataDir, { recursive: true, force: true })
+})
+
+test('semantic review: large pair sets are batched and retried per pair after a parse failure', async () => {
+  const now = Date.parse('2026-12-19T12:00:00+08:00')
+  const workspace = tempDir('sem-batch-ws')
+  const dataDir = tempDir('sem-batch-data')
+  addManualRule({ workspace, text: '交付时先说明思路', dataDir, now })
+  addManualRule({ workspace, text: '交付时直接给结果', dataDir, now: now + 1000 })
+  addManualRule({ workspace, text: '交付时先补充背景信息', dataDir, now: now + 2000 })
+  let calls = 0
+  const sizes = []
+  const reviewer = {
+    async review(prompt) {
+      calls += 1
+      const input = JSON.parse(prompt.split('\n').at(-1))
+      sizes.push(input.length)
+      if (input.length > 1) return { provider: 'fake-provider', model: 'fake-model', text: 'sorry, no JSON' }
+      return { provider: 'fake-provider', model: 'fake-model', text: JSON.stringify(input.map(item => ({ pair: item.pair, relation: 'conflict', confidence: 0.95, conflictType: 'test-conflict', reason: 'fake model verdict' }))) }
+    },
+  }
+  const source = { async list() { return [] }, async read() { return { events: [] } } }
+  const info = await observeWorkspace({ source, cwdRaw: workspace, currentId: 'cur', dataDir, options: { enabled: true, semanticBatchSize: 2 }, semanticReviewer: reviewer })
+  assert.equal(info.semantic.reviewed, 3)
+  assert.equal(info.semantic.conflictsAdded, 3)
+  assert.deepEqual(sizes, [2, 1, 1, 1])
+  assert.equal(calls, 4)
+  const loaded = loadWorkspaceRules({ workspace, dataDir })
+  assert.equal(loaded.registry.semanticReviews.length, 3)
   rmSync(workspace, { recursive: true, force: true })
   rmSync(dataDir, { recursive: true, force: true })
 })

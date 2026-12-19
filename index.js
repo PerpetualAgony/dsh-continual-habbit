@@ -57,8 +57,9 @@ export const DEFAULTS = {
     /** Offline semantic conflict review: uses the current agent/default model via ctx.llm. */
     semanticReview: true,
     semanticMaxPairs: 6,
+    semanticBatchSize: 2,
     semanticMinConfidence: 0.6,
-    semanticMaxTokens: 900,
+    semanticMaxTokens: 2048,
     /** Optional explicit route override; default resolves the current agent/default model. */
     semanticModel: undefined,
   },
@@ -649,7 +650,7 @@ function createSemanticReviewer(ctx, cfg, agent) {
         provider: selection.provider,
         model: selection.model,
         messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-        maxTokens: Number.isFinite(cfg?.l2?.semanticMaxTokens) ? cfg.l2.semanticMaxTokens : 900,
+        maxTokens: Number.isFinite(cfg?.l2?.semanticMaxTokens) ? cfg.l2.semanticMaxTokens : 2048,
         temperature: 0,
       })) {
         if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text

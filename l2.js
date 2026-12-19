@@ -41,9 +41,10 @@ export const L2_DEFAULTS = {
   /** Offline semantic conflict review using the current DSH model route. */
   semanticReview: true,
   semanticMaxPairs: 6,
+  semanticBatchSize: 2,
   semanticMinShared: 1,
   semanticMinConfidence: 0.6,
-  semanticMaxTokens: 900,
+  semanticMaxTokens: 2048,
   semanticReviewLimit: 100,
   /** Deterministic lexical conflict detection thresholds. */
   conflictSharedMin: 2,
@@ -830,7 +831,7 @@ export function renderMarkdownHistory(registry = {}) {
     "# L2 rule history — " + (registry.workspace ?? "unknown workspace"),
     "",
     "> Generated from runtime JSON state; do not edit as input. Use the CLI or /l2 to change rules.",
-    "> Updated: " + iso(registry.updatedAt) + " · rules=" + rules.length + " · conflicts=" + conflicts.length,
+    "> Updated: " + iso(now) + " · rules=" + rules.length + " · conflicts=" + conflicts.length,
     "",
     "## Rules",
     "",
@@ -843,7 +844,7 @@ export function renderMarkdownHistory(registry = {}) {
     lines.push("### [" + rule.status + "] " + rule.id + " — " + (rule.text || "(body cleared)"))
     lines.push("")
     const bits = [
-      "scope=" + (rule.scope ?? "-"),
+      "scope=" + (registry.workspace === "global" ? "global" : (rule.scope ?? "-")),
       "source=" + (rule.source ?? "-"),
       "score=" + computeRuleScore(rule, now),
       "occ=" + (rule.occurrences ?? 0),
@@ -1020,6 +1021,13 @@ function eventTime(event) {
  * - "skill:<name>": a skill tool call for <name> occurred after rule activation (hit)
  * These are non-D-class signals; semantic rules still need independent review.
  */
+function toolCallEventInfo(event) {
+  if (event?.type !== "tool/call" && event?.type !== "tool/ptc-dispatch") return null
+  const name = String(event.data?.name ?? "")
+  const args = typeof event.data?.arguments === "string" ? event.data.arguments : JSON.stringify(event.data?.arguments ?? "")
+  return { name, args }
+}
+
 export function applyObservableChecks({ rules = [], sessions = [], now = Date.now(), options = {} } = {}) {
   const o = { ...L2_DEFAULTS, ...options }
   const docRequestRe = /文档|报告|论文|讲稿|slides|ppt|演示|排版|markdown|md|docx|pdf|word/i
@@ -1062,14 +1070,14 @@ export function applyObservableChecks({ rules = [], sessions = [], now = Date.no
         if (!docRequestRe.test(humanText)) continue
         const files = []
         for (const event of after) {
-          if (event?.type !== "tool/call") continue
-          const args = typeof event.data?.arguments === "string" ? event.data.arguments : JSON.stringify(event.data?.arguments ?? "")
+          const call = toolCallEventInfo(event)
+          if (!call) continue
           const re = /[\w\u4e00-\u9fff.\-]+\.(md|markdown|docx|doc|pdf|pptx|ppt)\b/gi
           let match
-          while ((match = re.exec(args)) !== null) {
+          while ((match = re.exec(call.args)) !== null) {
             const ext = String(match[1]).toLowerCase()
             const heavy = ["docx", "doc", "pdf", "pptx", "ppt"].includes(ext)
-            files.push({ ext: heavy ? "heavy" : "md", seq: event.seq, time: eventTime(event) ?? now, quote: event.data?.name + ": " + match[0] })
+            files.push({ ext: heavy ? "heavy" : "md", seq: event.seq, time: eventTime(event) ?? now, quote: call.name + ": " + match[0] })
           }
         }
         if (files.length === 0) continue
@@ -1089,10 +1097,9 @@ export function applyObservableChecks({ rules = [], sessions = [], now = Date.no
         }
       } else if (spec.kind === "skill") {
         for (const event of after) {
-          if (event?.type !== "tool/call") continue
-          const name = event.data?.name
-          const args = typeof event.data?.arguments === "string" ? event.data.arguments : JSON.stringify(event.data?.arguments ?? "")
-          if (name === "skill" && args.includes(spec.name)) {
+          const call = toolCallEventInfo(event)
+          if (!call) continue
+          if (call.name === "skill" && call.args.includes(spec.name)) {
             record(session.sessionId, event, "hit", "skill call: " + spec.name, "skill")
           }
         }
@@ -1527,6 +1534,7 @@ export function approveRule({ workspace, id, text, check, supersedes, dataDir, s
   }
   const old = applySupersedes(rules, rule.id, supersedes, now)
   if (old) rule.supersedes = old.id
+  rule.scope = paths.scope
   rule.status = "active"
   rule.approvedAt = now
   rule.lastActiveAt = now
@@ -1611,6 +1619,7 @@ export function addManualRule({ workspace, text, check, supersedes, dataDir, sco
     }
     rule.text = normalized
     rule.matchKey = ruleMatchKey(normalized)
+    rule.scope = paths.scope
     rule.status = "active"
     rule.source = "manual"
     rule.auto = false
@@ -1632,7 +1641,7 @@ export function addManualRule({ workspace, text, check, supersedes, dataDir, sco
       id,
       text: normalized,
       matchKey: ruleMatchKey(normalized),
-      scope: "workspace",
+      scope: paths.scope,
       status: "active",
       source: "manual",
       auto: false,
@@ -1969,7 +1978,10 @@ export function parseSemanticVerdicts(raw, pairs) {
   text = text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim()
   const start = text.indexOf("[")
   const end = text.lastIndexOf("]")
-  if (start < 0 || end < start) throw new Error("model did not return a JSON array")
+  if (start < 0 || end < start) {
+    const preview = text.replace(/\s+/g, " ").slice(0, 160)
+    throw new Error("model did not return a JSON array" + (preview ? " (raw: " + preview + ")" : " (empty response)"))
+  }
   let parsed
   try { parsed = JSON.parse(text.slice(start, end + 1)) } catch (error) { throw new Error("model returned invalid JSON: " + (error?.message ?? error)) }
   if (!Array.isArray(parsed)) throw new Error("model verdicts are not a JSON array")
@@ -2089,14 +2101,54 @@ export function applySemanticVerdicts({ rules = [], conflicts = [], reviews = []
   return { changed, reviews: nextReviews, transitions, conflictsAdded }
 }
 
-async function applySemanticReviewToState({ rules, conflicts, globalRules = [], existingReviews = [], reviewer, now = Date.now(), options = {} } = {}) {
-  const pairs = collectSemanticPairs({ rules, conflicts, globalRules, reviews: existingReviews, options })
-  if (pairs.length === 0) return { changed: false, reviewed: 0, conflictsAdded: 0, reviews: existingReviews ?? [], pairs: [], provider: undefined, model: undefined }
+async function callSemanticBatch(reviewer, pairs) {
   const prompt = buildSemanticConflictPrompt(pairs)
   const result = await callSemanticReviewer(reviewer, prompt)
   const verdicts = parseSemanticVerdicts(result.text, pairs)
-  const applied = applySemanticVerdicts({ rules, conflicts, reviews: existingReviews, pairs, verdicts, now, provider: result.provider, model: result.model, options })
-  return { ...applied, reviewed: pairs.length, pairs, provider: result.provider, model: result.model }
+  return { verdicts, provider: result.provider, model: result.model }
+}
+
+async function applySemanticReviewToState({ rules, conflicts, globalRules = [], existingReviews = [], reviewer, now = Date.now(), options = {} } = {}) {
+  const o = { ...L2_DEFAULTS, ...options }
+  const pairs = collectSemanticPairs({ rules, conflicts, globalRules, reviews: existingReviews, options: o })
+  if (pairs.length === 0) return { changed: false, reviewed: 0, conflictsAdded: 0, reviews: existingReviews ?? [], pairs: [], provider: undefined, model: undefined }
+  const batchSize = Math.max(1, Math.min(pairs.length, Number.isFinite(o.semanticBatchSize) ? Math.floor(o.semanticBatchSize) : L2_DEFAULTS.semanticBatchSize))
+  const verdicts = []
+  const failed = []
+  let provider
+  let model
+  let calls = 0
+  for (let i = 0; i < pairs.length; i += batchSize) {
+    const batch = pairs.slice(i, i + batchSize)
+    calls += 1
+    try {
+      const result = await callSemanticBatch(reviewer, batch)
+      verdicts.push(...result.verdicts)
+      if (result.provider !== undefined) provider = result.provider
+      if (result.model !== undefined) model = result.model
+    } catch (error) {
+      if (batch.length <= 1) {
+        failed.push(error?.message ?? String(error))
+        continue
+      }
+      // A larger prompt can exceed a reasoning model's output budget; isolate each pair.
+      for (const pair of batch) {
+        calls += 1
+        try {
+          const result = await callSemanticBatch(reviewer, [pair])
+          verdicts.push(...result.verdicts)
+          if (result.provider !== undefined) provider = result.provider
+          if (result.model !== undefined) model = result.model
+        } catch (singleError) {
+          failed.push(singleError?.message ?? String(singleError))
+        }
+      }
+    }
+  }
+  if (verdicts.length === 0 && failed.length > 0) throw new Error(failed[0])
+  if (verdicts.length === 0) return { changed: false, reviewed: 0, conflictsAdded: 0, reviews: existingReviews ?? [], pairs, provider, model, calls, errors: failed }
+  const applied = applySemanticVerdicts({ rules, conflicts, reviews: existingReviews, pairs, verdicts, now, provider, model, options: o })
+  return { ...applied, reviewed: verdicts.length, calls, pairs, provider, model, ...(failed.length > 0 ? { errors: failed } : {}) }
 }
 
 /** On-demand offline semantic conflict review (/l2 semantic). */
@@ -2116,9 +2168,11 @@ export async function reviewSemanticConflicts({ workspace, dataDir, scope = "wor
   const nextRegistry = { ...registry, rules, conflicts, semanticReviews: applied.reviews, updatedAt: applied.changed ? now : registry.updatedAt }
   if (applied.changed) {
     const finalized = finalize({ paths, registry: nextRegistry, now, tokenBudget, options })
-    return { ...applied, ruleCount: rules.length, sync: finalized.sync, transitions: [...(applied.transitions ?? []), ...(finalized.life?.transitions ?? [])], text: "semantic review: pairs=" + applied.reviewed + " conflictsAdded=" + applied.conflictsAdded + " model=" + ((applied.provider ?? "?") + "/" + (applied.model ?? "?")) }
+    const errors = applied.errors?.length ? " errors=" + applied.errors.length : ""
+    return { ...applied, ruleCount: rules.length, sync: finalized.sync, transitions: [...(applied.transitions ?? []), ...(finalized.life?.transitions ?? [])], text: "semantic review: pairs=" + applied.reviewed + " conflictsAdded=" + applied.conflictsAdded + " model=" + ((applied.provider ?? "?") + "/" + (applied.model ?? "?")) + errors }
   }
-  return { ...applied, ruleCount: rules.length, text: "semantic review: pairs=" + applied.reviewed + " conflictsAdded=0 model=" + ((applied.provider ?? "?") + "/" + (applied.model ?? "?")) }
+  const errors = applied.errors?.length ? " errors=" + applied.errors.length : ""
+  return { ...applied, ruleCount: rules.length, text: "semantic review: pairs=" + applied.reviewed + " conflictsAdded=0 model=" + ((applied.provider ?? "?") + "/" + (applied.model ?? "?")) + errors }
 }
 export function syncWorkspaceRules({ workspace, dataDir, scope = "workspace", tokenBudget, now = Date.now(), options = {} } = {}) {
   const paths = contextFor(workspace, dataDir, scope)
